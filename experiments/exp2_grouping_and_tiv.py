@@ -92,7 +92,7 @@ def run_exp2(
     fig, axes = plt.subplots(1, 2, figsize=(9.8, 3.9), dpi=150)
 
     for idx_c, n_nodes in enumerate((10, 15)):
-        topo = build_geo_cluster_topology(n_nodes, preset="aws_wan", seed=88 + n_nodes, tiv_detour_ratio=0.40)
+        topo = build_geo_cluster_topology(n_nodes, preset="aws_wan", seed=88 + n_nodes, latency_file=latency_file)
         mat = topo.base_latency_ms
         flat_ms = GroupingOrchestrator(PlannerConfig(strategy="none")).compute_plan(mat).evaluate_round_makespan(
             mat, payload_kb=80.0, wan_bandwidth_mbps=35.0

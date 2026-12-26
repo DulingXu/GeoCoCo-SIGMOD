@@ -173,24 +173,29 @@ class MultiMasterClusterDB:
         tx_latencies_ms: List[float] = []
         simulated_time_ms = 0.0
 
-        for round_idx, txs in enumerate(epoch_transactions, start=1):
+        for local_idx, txs in enumerate(epoch_transactions):
             t_ep_start = time.perf_counter()
-            self._epoch_id = round_idx
+            max_store_epoch = max((s.current_epoch for s in self.stores.values()), default=0)
+            self._epoch_id = max(self._epoch_id, max_store_epoch) + 1
+            epoch_id = self._epoch_id
             for i in range(self.num_nodes):
                 self._staged_ops[i].clear()
             self._staged_txs.clear()
 
             if trace_fn is not None:
-                live_mat = trace_fn(round_idx - 1)
-                self.communicator.observe_network(live_mat, round_idx=round_idx)
+                live_mat = trace_fn(local_idx)
+                self.communicator.observe_network(live_mat, round_idx=epoch_id)
             else:
                 live_mat = self.communicator.transport._latency_ms
 
             ro_count = 0
             ro_new_order = 0
             for tx in txs:
+                if self.communicator.transport.is_node_failed(tx.origin_node):
+                    aborted_total += 1
+                    continue
                 t_ro0 = time.perf_counter()
-                ro_lat = self.execute_local_tx(tx, target_epoch=round_idx)
+                ro_lat = self.execute_local_tx(tx, target_epoch=epoch_id)
                 if ro_lat is not None:
                     ro_count += 1
                     measured_ro_ms = (time.perf_counter() - t_ro0) * 1000.0 if use_wall_clock else ro_lat
@@ -200,7 +205,7 @@ class MultiMasterClusterDB:
 
             batches = {
                 nid: EpochDeltaBatch(
-                    epoch_id=round_idx,
+                    epoch_id=epoch_id,
                     source_node=nid,
                     updates=list(self._staged_ops[nid]),
                 )
@@ -208,9 +213,9 @@ class MultiMasterClusterDB:
             }
 
             raw_ops_cnt = sum(len(b.updates) for b in batches.values())
-            plan = self.communicator.pin_epoch_plan(round_idx)
+            plan = self.communicator.pin_epoch_plan(epoch_id)
             delivered, sync_res = await self.communicator.all_to_all(
-                epoch_id=round_idx,
+                epoch_id=epoch_id,
                 local_batches=batches,
                 conflict_free_hint=(raw_ops_cnt == 0),
                 apply_to_stores=True,
@@ -259,7 +264,8 @@ class MultiMasterClusterDB:
 
             simulated_time_ms += epoch_duration_ms
 
-            winning_tx_ids = {op.tx_id for op in delivered.get(0, [])}
+            ref_nid = next(iter(delivered.keys()), None)
+            winning_tx_ids = {op.tx_id for op in delivered[ref_nid]} if ref_nid is not None else set()
             rw_committed = 0
             rw_new_order = 0
             for idx_t, tx in enumerate(self._staged_txs):
@@ -268,8 +274,10 @@ class MultiMasterClusterDB:
                     if use_wall_clock
                     else (idx_t / max(1, len(self._staged_txs))) * self.config.epoch_interval_ms
                 )
-                tx_latencies_ms.append(wait_offset + sync_makespan_ms)
-                if tx.tx_id in winning_tx_ids or all(op[1] == "NOOP" for op in tx.writes):
+                if sync_res.sync_succeeded and (
+                    tx.tx_id in winning_tx_ids or all(op[1] == "NOOP" for op in tx.writes)
+                ):
+                    tx_latencies_ms.append(wait_offset + sync_makespan_ms)
                     rw_committed += 1
                     if tx.tx_type == "NewOrder":
                         rw_new_order += 1

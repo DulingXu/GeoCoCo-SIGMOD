@@ -73,7 +73,7 @@ GeoCoCo/
 ├── include/geococo.h              # Public C/C++ collective communication header
 ├── adapters/                      # Integration examples for GeoGauss (C++) & CockroachDB (Go)
 ├── scripts/                       # One-click environment setup, experiment runner & optional tc-netem helper
-└── tests/                         # Pytest unit & end-to-end correctness suite (16 test cases)
+└── tests/                         # Pytest unit, regression & e2e correctness suite (25 test cases)
 ```
 
 ---

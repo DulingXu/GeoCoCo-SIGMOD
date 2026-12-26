@@ -95,7 +95,7 @@ def run_exp1(
     plt.close(fig)
 
     # --- Part B: 7-Node 400-Round Communication Frequency Heatmap (Fig. 10) ---
-    topo_7 = build_geo_cluster_topology(7, preset="aws_wan", seed=77, tiv_detour_ratio=0.35)
+    topo_7 = build_geo_cluster_topology(7, preset="aws_wan", seed=77, latency_file=latency_file)
     traces_7 = PchipWanTraceGenerator(topo_7, num_rounds=heatmap_rounds, anchor_stride=20, seed=707)
     freq_origin = np.zeros((7, 7), dtype=np.float64)
     freq_geococo = np.zeros((7, 7), dtype=np.float64)

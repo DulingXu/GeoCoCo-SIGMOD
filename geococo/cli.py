@@ -26,7 +26,7 @@ async def _run_quickstart_demo(
     latency_file: str | None = None,
     timing_mode: TimingMode = "analytic_wan",
     intra_bw_ratio: float = 0.25,
-    wan_bw_mbps: float = 40.0,
+    wan_bw_mbps: float = 15.0,
     local_exec_ms: float = 0.0,
 ) -> None:
     topo = build_geo_cluster_topology(num_nodes=num_nodes, preset="aws_wan", seed=42, latency_file=latency_file)
@@ -105,7 +105,7 @@ async def _run_bridge_daemon(num_nodes: int | None, port: int, latency_file: str
         await comm.stop()
 
 
-def _add_common_eval_args(p: argparse.ArgumentParser) -> None:
+def _add_common_eval_args(p: argparse.ArgumentParser, default_wan_bw: float = 40.0) -> None:
     p.add_argument(
         "--latency-file",
         type=str,
@@ -127,8 +127,8 @@ def _add_common_eval_args(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--wan-bw-mbps",
         type=float,
-        default=40.0,
-        help="Inter-region WAN bottleneck bandwidth in Mbps (default: 40.0)",
+        default=default_wan_bw,
+        help=f"Inter-region WAN bottleneck bandwidth in Mbps (default: {default_wan_bw})",
     )
     p.add_argument(
         "--local-exec-ms",
@@ -147,7 +147,7 @@ def main(argv: list[str] | None = None) -> None:
 
     p_demo = sub.add_parser("demo", help="Run an interactive multi-region GeoCoCo vs. Baseline demo")
     p_demo.add_argument("--nodes", type=int, default=None, help="Number of nodes (defaults to 8 or CSV size)")
-    _add_common_eval_args(p_demo)
+    _add_common_eval_args(p_demo, default_wan_bw=15.0)
 
     p_bench = sub.add_parser("benchmark", help="Run paper reproduction experiments")
     p_bench.add_argument(

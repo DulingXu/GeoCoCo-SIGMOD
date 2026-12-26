@@ -101,22 +101,50 @@ class AdditiveCounterEntry:
 
     base_value: float = 0.0
     applied_deltas: Dict[str, float] = field(default_factory=dict)
+    base_version: VersionTuple = (0, 0, 0)
+    delta_versions: Dict[str, VersionTuple] = field(default_factory=dict)
+
+    def active_deltas(self) -> Dict[str, float]:
+        return {
+            uid: dv
+            for uid, dv in self.applied_deltas.items()
+            if uid not in self.delta_versions or self.delta_versions[uid] > self.base_version
+        }
 
     @property
     def value(self) -> float:
-        return self.base_value + sum(self.applied_deltas.values())
+        return self.base_value + sum(self.active_deltas().values())
 
-    def apply_delta(self, op_uid: str, delta: float) -> None:
+    def apply_delta(
+        self, op_uid: str, delta: float, version: Optional[VersionTuple] = None
+    ) -> None:
         if op_uid not in self.applied_deltas:
             self.applied_deltas[op_uid] = float(delta)
+            if version is not None:
+                self.delta_versions[op_uid] = version
 
     def merge(self, other: "AdditiveCounterEntry") -> "AdditiveCounterEntry":
-        merged_base = max(self.base_value, other.base_value)
+        if (other.base_version, other.base_value) > (self.base_version, self.base_value):
+            merged_base_ver = other.base_version
+            merged_base = other.base_value
+        else:
+            merged_base_ver = self.base_version
+            merged_base = self.base_value
+
         merged_deltas = dict(self.applied_deltas)
+        merged_vers = dict(self.delta_versions)
         for uid, dv in other.applied_deltas.items():
             if uid not in merged_deltas:
                 merged_deltas[uid] = dv
-        return AdditiveCounterEntry(base_value=merged_base, applied_deltas=merged_deltas)
+            if uid in other.delta_versions and uid not in merged_vers:
+                merged_vers[uid] = other.delta_versions[uid]
+
+        return AdditiveCounterEntry(
+            base_value=merged_base,
+            applied_deltas=merged_deltas,
+            base_version=merged_base_ver,
+            delta_versions=merged_vers,
+        )
 
 
 @dataclass
@@ -160,33 +188,74 @@ class EpochCRDTStore:
         self._partition_buffer: Dict[int, List[UpdateOp]] = {}
         self._sealed_epochs: Set[int] = set()
 
+    @staticmethod
+    def _numeric_base_of(entry: Optional[LWWEntry]) -> float:
+        if entry is None or entry.is_tombstone:
+            return 0.0
+        if isinstance(entry.value, (int, float)) and not isinstance(entry.value, bool):
+            return float(entry.value)
+        return 0.0
+
+    def _resolve_key(self, key: str) -> Tuple[bool, Optional[Any], VersionTuple, str]:
+        """Resolve `(is_visible, value, latest_version, payload_hash)` across LWW and Counter state."""
+        lww = self._lww_map.get(key)
+        cnt = self._counters.get(key)
+
+        if cnt is not None:
+            active = cnt.active_deltas()
+            if active or lww is None:
+                val = round(cnt.value, 8)
+                max_ver = cnt.base_version
+                for uid in active:
+                    d_ver = cnt.delta_versions.get(uid)
+                    if d_ver is not None and d_ver > max_ver:
+                        max_ver = d_ver
+                if max_ver == (0, 0, 0) and active:
+                    max_ver = (self.current_epoch, len(active), self.node_id)
+                return True, val, max_ver, compute_payload_hash(val)
+
+        if lww is None:
+            return False, None, (0, 0, 0), ""
+        if lww.is_tombstone:
+            # Preserve tombstone version so post-delete recreations pass OCC validation (Bug 04)
+            return False, None, lww.version, ""
+        return True, lww.value, lww.version, lww.payload_hash
+
     def read(self, key: str) -> Tuple[Optional[Any], VersionTuple]:
         """Read visible value and its version tag from the latest committed snapshot."""
-        if key in self._counters:
-            cnt = self._counters[key]
-            return cnt.value, (self.current_epoch, len(cnt.applied_deltas), self.node_id)
-        entry = self._lww_map.get(key)
-        if entry is None or entry.is_tombstone:
-            return None, (0, 0, 0)
-        return entry.value, entry.version
+        visible, val, ver, _ = self._resolve_key(key)
+        return (val if visible else None), ver
 
     def committed_version(self, key: str) -> VersionTuple:
+        _, _, ver, _ = self._resolve_key(key)
+        return ver
+
+    def lww_version(self, key: str) -> VersionTuple:
         entry = self._lww_map.get(key)
         return entry.version if entry is not None else (0, 0, 0)
 
+    def is_tombstone(self, key: str) -> bool:
+        visible, _, ver, _ = self._resolve_key(key)
+        return (not visible) and ver > (0, 0, 0)
+
     def committed_hash(self, key: str) -> str:
-        entry = self._lww_map.get(key)
-        if entry is None or entry.is_tombstone:
-            return ""
-        return entry.payload_hash
+        visible, _, _, phash = self._resolve_key(key)
+        return phash if visible else ""
 
     def apply_update(self, op: UpdateOp) -> None:
         """Merge a single UpdateOp via ACI operator ⊕."""
         if op.op_kind == "NOOP":
             return
         if op.op_kind == "ADD":
-            cnt = self._counters.setdefault(op.key, AdditiveCounterEntry())
-            cnt.apply_delta(op.op_uid, float(op.value))
+            cnt = self._counters.get(op.key)
+            if cnt is None:
+                existing_lww = self._lww_map.get(op.key)
+                cnt = AdditiveCounterEntry(
+                    base_value=self._numeric_base_of(existing_lww),
+                    base_version=existing_lww.version if existing_lww is not None else (0, 0, 0),
+                )
+                self._counters[op.key] = cnt
+            cnt.apply_delta(op.op_uid, float(op.value), version=op.version)
             return
 
         incoming = LWWEntry(
@@ -196,10 +265,13 @@ class EpochCRDTStore:
             payload_hash=op.payload_hash,
         )
         existing = self._lww_map.get(op.key)
-        if existing is None:
-            self._lww_map[op.key] = incoming
-        else:
-            self._lww_map[op.key] = existing.merge(incoming)
+        winner = incoming if existing is None else existing.merge(incoming)
+        self._lww_map[op.key] = winner
+
+        if op.key in self._counters:
+            cnt = self._counters[op.key]
+            cnt.base_version = winner.version
+            cnt.base_value = self._numeric_base_of(winner)
 
     def ingest_epoch_updates(
         self,
@@ -215,6 +287,13 @@ class EpochCRDTStore:
           breaking epoch isolation or CRDT convergence.
         Returns number of updates applied immediately in `target_epoch`.
         """
+        if target_epoch < self.current_epoch or (
+            not partitioned and target_epoch in self._sealed_epochs
+        ):
+            raise ValueError(
+                f"Epoch regression on node {self.node_id}: target_epoch={target_epoch} "
+                f"cannot precede/repeat sealed current_epoch={self.current_epoch}"
+            )
         ops = list(updates)
         if partitioned:
             self._partition_buffer.setdefault(target_epoch, []).extend(ops)
@@ -261,9 +340,8 @@ class EpochCRDTStore:
     def snapshot_dict(self) -> Dict[str, Any]:
         """Export visible deterministic key-value snapshot for correctness verification."""
         out: Dict[str, Any] = {}
-        for k, entry in sorted(self._lww_map.items()):
-            if not entry.is_tombstone:
-                out[k] = entry.value
-        for k, cnt in sorted(self._counters.items()):
-            out[k] = round(cnt.value, 8)
+        for k in sorted(set(self._lww_map.keys()) | set(self._counters.keys())):
+            visible, val, _, _ = self._resolve_key(k)
+            if visible:
+                out[k] = val
         return out

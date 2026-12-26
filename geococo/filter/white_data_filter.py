@@ -113,13 +113,14 @@ class TaskPreservedFilter:
                     stats.pruned_null_ops += 1
                     continue
                 if local_store is not None and op.op_kind in ("PUT", "DEL"):
-                    cur_ver = local_store.committed_version(op.key)
+                    cur_ver = local_store.lww_version(op.key)
                     if op.version < cur_ver:
                         stats.pruned_conflict_ops += 1
                         continue
                     if (
                         op.version == cur_ver
                         and op.op_kind == "PUT"
+                        and not local_store.is_tombstone(op.key)
                         and op.payload_hash == local_store.committed_hash(op.key)
                     ):
                         stats.pruned_null_ops += 1
