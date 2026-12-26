@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "geococo"
+version = "0.1.0"
+description = "GeoCoCo: Performant Synchronization in Geo-Distributed Databases (SIGMOD 2026)"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "Apache-2.0"
+authors = [
+    {name = "Duling Xu", email = "xuduling@ruc.edu.cn"},
+    {name = "Tong Li", email = "tong.li@ruc.edu.cn"},
+]
+keywords = [
+    "geo-distributed-database",
+    "synchronization",
+    "collective-communication",
+    "wan-optimization",
+    "crdt",
+    "occ",
+    "sigmod",
+]
+dependencies = [
+    "numpy>=1.24.0",
+    "scipy>=1.11.0",
+    "matplotlib>=3.7.0",
+]
+
+[project.optional-dependencies]
+gurobi = ["gurobipy>=10.0.0"]
+zmq = ["pyzmq>=25.0.0"]
+dev = [
+    "pytest>=7.4.0",
+    "pytest-asyncio>=0.21.0",
+]
+
+[project.scripts]
+geococo = "geococo.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["geococo*", "experiments*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
